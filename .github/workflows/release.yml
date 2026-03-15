@@ -1,0 +1,157 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            goos: linux
+            goarch: amd64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            goos: linux
+            goarch: arm64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            goos: darwin
+            goarch: arm64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            goos: darwin
+            goarch: amd64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: go build -ldflags="-s -w" -o ai .
+      - name: Package
+        run: tar czf sabihin-${{ matrix.target }}.tar.gz ai
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sabihin-${{ matrix.target }}
+          path: sabihin-${{ matrix.target }}.tar.gz
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create ${{ github.ref_name }} \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "${{ github.ref_name }}" \
+            --generate-notes \
+            sabihin-*.tar.gz
+
+  update-tap:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Compute SHA256 sums
+        run: |
+          for f in sabihin-*.tar.gz; do
+            target=$(echo "$f" | sed 's/sabihin-//' | sed 's/\.tar\.gz//' | tr '-' '_')
+            sha=$(sha256sum "$f" | cut -d' ' -f1)
+            echo "SHA_${target}=${sha}" >> "$GITHUB_ENV"
+          done
+
+      - name: Checkout tap repo
+        uses: actions/checkout@v4
+        with:
+          repository: dorky-robot/homebrew-tap
+          token: ${{ secrets.TAP_GITHUB_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update formula
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          TAG="${GITHUB_REF_NAME}"
+          BASE="https://github.com/Dorky-Robot/sabihin/releases/download/${TAG}"
+
+          mkdir -p homebrew-tap/Formula
+          cat > homebrew-tap/Formula/sabihin.rb << FORMULA
+          class Sabihin < Formula
+            desc "Natural language to shell commands, powered by local AI"
+            homepage "https://github.com/Dorky-Robot/sabihin"
+            version "${VERSION}"
+            license "MIT"
+
+            depends_on "ollama"
+
+            on_macos do
+              on_arm do
+                url "${BASE}/sabihin-aarch64-apple-darwin.tar.gz"
+                sha256 "${SHA_aarch64_apple_darwin}"
+              end
+
+              on_intel do
+                url "${BASE}/sabihin-x86_64-apple-darwin.tar.gz"
+                sha256 "${SHA_x86_64_apple_darwin}"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "${BASE}/sabihin-aarch64-unknown-linux-gnu.tar.gz"
+                sha256 "${SHA_aarch64_unknown_linux_gnu}"
+              end
+
+              on_intel do
+                url "${BASE}/sabihin-x86_64-unknown-linux-gnu.tar.gz"
+                sha256 "${SHA_x86_64_unknown_linux_gnu}"
+              end
+            end
+
+            def install
+              bin.install "ai"
+            end
+
+            def caveats
+              <<~EOS
+                Ollama must be running for ai to work:
+                  ollama serve
+
+                Usage:
+                  ai show me all files in this directory
+                  ai kill the process on port 3000
+                  ai how much disk space am i using
+              EOS
+            end
+
+            test do
+              assert_match "usage: ai", shell_output("#{bin}/ai 2>&1", 0)
+            end
+          end
+          FORMULA
+
+          cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/sabihin.rb
+          git commit -m "sabihin ${VERSION}"
+          git push
