@@ -4,7 +4,7 @@ set -euo pipefail
 REPO="Dorky-Robot/sabihin"
 BINARY="ai"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
-OLLAMA_MODEL="qwen2.5-coder:1.5b"
+OLLAMA_MODEL="gemma4:latest"
 
 main() {
     local os arch target

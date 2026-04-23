@@ -54,7 +54,7 @@ func modelName() string {
 	if m := os.Getenv("AI_MODEL"); m != "" {
 		return m
 	}
-	return "qwen3-coder-next:cloud"
+	return "gemma4:latest"
 }
 
 func detectProject() string {
